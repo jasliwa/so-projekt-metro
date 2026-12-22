@@ -53,3 +53,11 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+
+# Katalogi projektu Metro (budowanie i logi)
+bin/
+build/
+logs/*.log
+*.log
+.vscode/

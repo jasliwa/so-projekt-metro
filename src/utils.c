@@ -17,23 +17,31 @@
 /* ==========================================================================
  * 1. Obsluga bledow i proste narzedzia
  * ========================================================================== */
-// Wypisuje blad z opisem systemowym (errno) i konczy proces
+// Wypisuje blad systemowy przez perror() wraz z numerem errno i konczy proces
 void blad_krytyczny(const char *opis) {
     int kod_bledu = errno;
-    fprintf(stderr, "%s[BLAD KRYTYCZNY]%s %s: %s (errno=%d)\n",
-            KOLOR_BLAD, KOLOR_RESET,
-            opis != NULL ? opis : "nieznana operacja",
-            strerror(kod_bledu), kod_bledu);
+    const char *tekst_opisu = "nieznana operacja";
+    if (opis != NULL) {
+        tekst_opisu = opis;
+    }
+
+    fprintf(stderr, "%s[BLAD KRYTYCZNY]%s (errno=%d) ", KOLOR_BLAD, KOLOR_RESET, kod_bledu);
+    errno = kod_bledu;
+    perror(tekst_opisu);
     exit(EXIT_FAILURE);
 }
 
-// Wypisuje ostrzezenie z opisem systemowym, ale pozwala programowi dzialac dalej
+// Wypisuje ostrzezenie przez perror() wraz z numerem errno, ale pozwala programowi dzialac dalej
 void ostrzezenie_systemowe(const char *opis) {
     int kod_bledu = errno;
-    fprintf(stderr, "%s[OSTRZEZENIE]%s %s: %s (errno=%d)\n",
-            KOLOR_OSTRZEZENIE, KOLOR_RESET,
-            opis != NULL ? opis : "nieznana operacja",
-            strerror(kod_bledu), kod_bledu);
+    const char *tekst_opisu = "nieznana operacja";
+    if (opis != NULL) {
+        tekst_opisu = opis;
+    }
+
+    fprintf(stderr, "%s[OSTRZEZENIE]%s (errno=%d) ", KOLOR_OSTRZEZENIE, KOLOR_RESET, kod_bledu);
+    errno = kod_bledu;
+    perror(tekst_opisu);
 }
 
 // Bezpieczne czekanie na podana liczbe milisekund (bez obciazania CPU)

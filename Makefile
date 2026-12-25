@@ -11,9 +11,9 @@ CFLAGS = -std=c11 -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L \
 all: bin/main bin/logger
 
 # Program glowny
-bin/main: src/main.c src/utils.c src/logger_klient.c include/common.h include/config.h include/logger.h
+bin/main: src/main.c src/utils.c src/logger_klient.c src/ipc.c include/common.h include/config.h include/logger.h include/ipc.h
 	mkdir -p bin logs
-	$(CC) $(CFLAGS) src/main.c src/utils.c src/logger_klient.c -o bin/main
+	$(CC) $(CFLAGS) src/main.c src/utils.c src/logger_klient.c src/ipc.c -o bin/main
 
 # Osobny proces loggera (odbiera komunikaty przez FIFO i zapisuje do pliku)
 bin/logger: src/logger.c src/utils.c include/common.h include/config.h include/logger.h

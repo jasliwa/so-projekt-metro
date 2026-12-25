@@ -51,6 +51,10 @@ void ostrzezenie_systemowe(const char *opis);
 // Usypia proces na podana liczbe milisekund (uzywa nanosleep, bez petli busy-waiting)
 int czekaj_ms(long ms);
 
+// Usypia proces na czas symulacji (w ms) podzielony przez skale przyspieszenia (-s)
+// Np. dla ms=5000 i skala_czasu=10 proces spi 500 ms (10x szybciej)
+int czekaj_symulacji_ms(long ms, int skala_czasu);
+
 // Zamienia Kierunek na zwykly napis ("A", "B" albo "BRAK")
 const char *kierunek_na_tekst(Kierunek k);
 

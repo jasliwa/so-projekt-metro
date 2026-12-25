@@ -18,9 +18,10 @@
 #define DOMYSLNIE_KURS_B_MAX_S      10
 #define DOMYSLNIE_PASAZEROW         40
 #define DOMYSLNIE_CZAS_SYMULACJI_S  0   // 0 oznacza brak limitu czasu
+#define DOMYSLNA_SKALA_CZASU        1   // 1 = czas rzeczywisty (10 = 10x szybciej)
 #define DOMYSLNY_PLIK_LOGOW         "logs/metro.log"
 
-// Bezpieczne granice parametrow
+// Bezpieczne granice parametrow, zeby nie przeciazyc serwera torus
 #define MIN_POCIAGOW                1
 #define MAX_POCIAGOW                50
 #define MIN_POJEMNOSC               2   // min. 2, zeby rodzic z dzieckiem mogl wsiasc
@@ -30,6 +31,8 @@
 #define MIN_CZAS_KURSU_S            1
 #define MAX_CZAS_KURSU_S            300
 #define MAX_PASAZEROW               5000
+#define MIN_SKALA_CZASU             1
+#define MAX_SKALA_CZASU             1000
 
 // Zapas wolnych procesow na torusie dla SSH i VS Code
 #define ZAPAS_PROCESOW_TORUS        64
@@ -50,6 +53,7 @@ typedef struct {
     int  czas_kursu_b_max;          // maksymalny czas jazdy w kierunku B [s]
     int  liczba_pasazerow;          // ile pasazerow wygenerowac (0 = bez limitu)
     int  czas_symulacji_s;          // po ilu sekundach zamknac stacje (0 = brak limitu)
+    int  skala_czasu;               // przyspieszenie symulacji (-s: 1 = 1x, 10 = 10x szybciej)
     bool uzyj_kolorow;              // czy kolorowac komunikaty w terminalu
     char plik_logow[MAX_DLUGOSC_SCIEZKI]; // gdzie zapisywac logi symulacji
 } Konfiguracja;

@@ -17,6 +17,7 @@
 /* ==========================================================================
  * 1. Obsluga bledow i proste narzedzia
  * ========================================================================== */
+
 // Wypisuje blad systemowy przez perror() wraz z numerem errno i konczy proces
 void blad_krytyczny(const char *opis) {
     int kod_bledu = errno;
@@ -47,24 +48,41 @@ void ostrzezenie_systemowe(const char *opis) {
 // Bezpieczne czekanie na podana liczbe milisekund (bez obciazania CPU)
 int czekaj_ms(long ms) {
     if (ms <= 0) {
-        return 0;
+        return 0; // nie ma na co czekac
     }
 
-    struct timespec do_przespania;
-    struct timespec pozostalo;
-    do_przespania.tv_sec  = ms / 1000;
-    do_przespania.tv_nsec = (ms % 1000) * 1000000L;
+    // nanosleep() wymaga rozbicia czasu na pelne sekundy (tv_sec) i nanosekundy (tv_nsec)
+    struct timespec do_przespania; // ile czasu chcemy spac
+    struct timespec pozostalo; // tu Linux wpisze reszte czasu, gdyby przerwal sygnal
+    do_przespania.tv_sec  = ms / 1000; // pelne sekundy (np. 1500 ms -> 1 s)
+    do_przespania.tv_nsec = (ms % 1000) * 1000000L; // reszta ms zamieniona na nanosekundy (1 ms = 1 mln ns)
 
     // Jesli w trakcie spania przerwie nas sygnal (EINTR), dospij reszte czasu
     while (nanosleep(&do_przespania, &pozostalo) == -1) {
         if (errno == EINTR) {
-            do_przespania = pozostalo;
+            do_przespania = pozostalo; // przestawiamy budzik na brakujaca koncowke
             continue;
         }
         ostrzezenie_systemowe("nanosleep");
         return -1;
     }
     return 0;
+}
+
+// Przelicza czas symulacji przez skale przyspieszenia (-s) i wywoluje czekaj_ms()
+int czekaj_symulacji_ms(long ms, int skala_czasu) {
+    if (ms <= 0) {
+        return 0;
+    }
+    if (skala_czasu < MIN_SKALA_CZASU) {
+        skala_czasu = MIN_SKALA_CZASU; // zabezpieczenie przed dzieleniem przez 0 lub liczbe ujemna
+    }
+
+    long rzeczywiste_ms = ms / skala_czasu; // np. 6000 ms / 4 = 1500 ms
+    if (rzeczywiste_ms < 1) {
+        rzeczywiste_ms = 1; // zawsze min. 1 ms, zeby proces nie pominal uspienia przy duzej skali
+    }
+    return czekaj_ms(rzeczywiste_ms); // przekazujemy wyliczony czas do nanosleep()
 }
 
 // Zamienia typ Kierunek na tekst do wyswietlenia w logach
@@ -123,6 +141,7 @@ void ustaw_domyslna_konfiguracje(Konfiguracja *cfg) {
     cfg->czas_kursu_b_max  = DOMYSLNIE_KURS_B_MAX_S;
     cfg->liczba_pasazerow  = DOMYSLNIE_PASAZEROW;
     cfg->czas_symulacji_s  = DOMYSLNIE_CZAS_SYMULACJI_S;
+    cfg->skala_czasu       = DOMYSLNA_SKALA_CZASU;
     cfg->uzyj_kolorow      = true;
 
     snprintf(cfg->plik_logow, sizeof(cfg->plik_logow), "%s", DOMYSLNY_PLIK_LOGOW);
@@ -142,6 +161,7 @@ void wypisz_pomoc(const char *nazwa_programu) {
         "  -t <T>      Czas postoju na stacji w sekundach [%d..%d] (domyslnie: %d)\n"
         "  -m <M>      Liczba pasazerow [0..%d, 0=bez limitu] (domyslnie: %d)\n"
         "  -d <S>      Limit czasu symulacji w sekundach [0=brak] (domyslnie: %d)\n"
+        "  -s <skala>  Przyspieszenie czasu symulacji [%d..%d] (domyslnie: %dx)\n"
         "  -l <plik>   Plik do zapisu logow (domyslnie: %s)\n"
         "  -C          Wylacz kolory w terminalu\n"
         "  -h          Wyswietl te pomoc i zakoncz\n",
@@ -152,6 +172,7 @@ void wypisz_pomoc(const char *nazwa_programu) {
         MIN_CZAS_POSTOJU_S, MAX_CZAS_POSTOJU_S, DOMYSLNIE_CZAS_POSTOJU_S,
         MAX_PASAZEROW, DOMYSLNIE_PASAZEROW,
         DOMYSLNIE_CZAS_SYMULACJI_S,
+        MIN_SKALA_CZASU, MAX_SKALA_CZASU, DOMYSLNA_SKALA_CZASU,
         DOMYSLNY_PLIK_LOGOW
     );
 }
@@ -165,7 +186,7 @@ int wczytaj_argumenty(int argc, char *argv[], Konfiguracja *cfg) {
     int opcja;
     optind = 1; // resetuje indeks funkcji getopt na poczatek
 
-    while ((opcja = getopt(argc, argv, "n:p:r:t:m:d:l:Ch")) != -1) {
+    while ((opcja = getopt(argc, argv, "n:p:r:t:m:d:s:l:Ch")) != -1) {
         switch (opcja) {
             case 'n':
                 if (tekst_na_int(optarg, &cfg->liczba_pociagow) != 0) {
@@ -200,6 +221,12 @@ int wczytaj_argumenty(int argc, char *argv[], Konfiguracja *cfg) {
             case 'd':
                 if (tekst_na_int(optarg, &cfg->czas_symulacji_s) != 0) {
                     fprintf(stderr, "Blad: niepoprawny czas symulacji (-d): '%s'\n", optarg);
+                    return -1;
+                }
+                break;
+            case 's':
+                if (tekst_na_int(optarg, &cfg->skala_czasu) != 0) {
+                    fprintf(stderr, "Blad: niepoprawna skala przyspieszenia (-s): '%s'\n", optarg);
                     return -1;
                 }
                 break;
@@ -288,6 +315,12 @@ int sprawdz_konfiguracje(const Konfiguracja *cfg) {
         return -1;
     }
 
+    if (cfg->skala_czasu < MIN_SKALA_CZASU || cfg->skala_czasu > MAX_SKALA_CZASU) {
+        fprintf(stderr, "Blad walidacji: skala przyspieszenia (-s) = %d musi byc w zakresie [%d..%d].\n",
+                cfg->skala_czasu, MIN_SKALA_CZASU, MAX_SKALA_CZASU);
+        return -1;
+    }
+
     // Sprawdzamy limit procesow w systemie (odpowiednik komendy ulimit -u na torusie)
 #ifdef RLIMIT_NPROC
     struct rlimit limit;
@@ -343,6 +376,7 @@ void wypisz_konfiguracje(const Konfiguracja *cfg) {
         printf("  Limit czasu symulacji:          %d s\n", cfg->czas_symulacji_s);
     }
 
+    printf("  Przyspieszenie czasu (-s):      %dx\n", cfg->skala_czasu);
     printf("  Plik logow:                     %s\n", cfg->plik_logow);
 
 #ifdef RLIMIT_NPROC

@@ -1,5 +1,5 @@
 /*
- * ipc.c - implementacja mechanizmow IPC System V (pamiec dzielona SHM)
+ * ipc.c - implementacja mechanizmow IPC System V (pamiec dzielona SHM i semafory SEM)
  */
 
 #include "ipc.h"
@@ -7,18 +7,28 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/ipc.h>
+#include <sys/sem.h>
 #include <sys/shm.h>
+
+// Program musi sam zdefiniowac unie semun
+// (przekazujemy ja jako 4. argument do semctl przy ustawianiu wartosci semafora)
+union semun {
+    int val;    // pojedyncza wartosc dla komendy SETVAL
+    struct semid_ds *buf;    // bufor dla IPC_STAT / IPC_SET
+    unsigned short *array;  // tablica wartosci dla GETALL / SETALL
+};
 
 // Generuje unikalny klucz IPC na podstawie katalogu projektu (".") i pojedynczego znaku
 key_t utworz_klucz_ipc(char id_projektu) {
-    // ftok() laczy numer i-wezla katalogu "." z literka (np. 'M', 'S', 'K') w klucz key_t
     key_t klucz = ftok(SCIEZKA_KLUCZA_IPC, (int)id_projektu);
-    if (klucz == (key_t)-1) { // (key_t)-1 oznacza blad funkcji ftok()
+    if (klucz == (key_t)-1) {
         ostrzezenie_systemowe("ipc: ftok");
         return (key_t)-1;
     }
-    return klucz;  // zwracamy gotowy klucz do uzycia w shmget / semget / msgget
+    return klucz;
 }
+
+/* ==================== PAMIEC DZIELONA (SHM) ==================== */
 
 // Tworzy segment pamieci dzielonej (0600), podpina go do procesu main i zeruje zawartosc
 int shm_utworz(key_t klucz, int *out_shmid, StanStacji **out_stan) {
@@ -33,7 +43,7 @@ int shm_utworz(key_t klucz, int *out_shmid, StanStacji **out_stan) {
         return -1;
     }
 
-    // shmat() podpina segment pod nasz adres pamieci; blad to (void *)-1, nie NULL
+    // shmat() podpina segment pod nasz adres pamieci; uwaga: blad to (void *)-1, nie NULL!
     void *adres = shmat(shmid, NULL, 0);
     if (adres == (void *)-1) {
         ostrzezenie_systemowe("ipc: shmat(utworz)");
@@ -48,7 +58,7 @@ int shm_utworz(key_t klucz, int *out_shmid, StanStacji **out_stan) {
     stan->ogloszony_kierunek = KIERUNEK_BRAK;
 
     *out_shmid = shmid;
-    *out_stan = stan;
+    *out_stan  = stan;
     return 0;
 }
 
@@ -72,7 +82,7 @@ int shm_dolacz(key_t klucz, int *out_shmid, StanStacji **out_stan) {
     }
 
     *out_shmid = shmid;
-    *out_stan = (StanStacji *)adres;
+    *out_stan  = (StanStacji *)adres;
     return 0;
 }
 
@@ -97,6 +107,100 @@ int shm_usun(int shmid) {
 
     if (shmctl(shmid, IPC_RMID, NULL) == -1) {
         ostrzezenie_systemowe("ipc: shmctl(IPC_RMID)");
+        return -1;
+    }
+    return 0;
+}
+
+/* ==================== SEMAFORY (SEM) ==================== */
+
+// Tworzy zestaw 7 semaforow (uprawnienia 0600) i wpisuje im wartosci poczatkowe
+int sem_utworz(key_t klucz) {
+    // semget() tworzy zestaw o rozmiarze LICZBA_SEMAFOROW z uprawnieniami 0600
+    int semid = semget(klucz, LICZBA_SEMAFOROW, IPC_CREAT | UPRAWNIENIA_IPC);
+    if (semid == -1) {
+        ostrzezenie_systemowe("ipc: semget(utworz)");
+        return -1;
+    }
+
+    // Wartosci poczatkowe (kolejnosc dokladnie taka sama jak w enum IndeksSemafora)
+    int wartosci_startowe[LICZBA_SEMAFOROW] = {
+        1, // SEM_SHM                - klodka na pamiec dzielona (1 = otwarta)
+        1, // SEM_STACJA             - tor na stacji (1 = wolny dla jednego pociagu)
+        1, // SEM_WEJSCIE_0          - wejscie #1 bagaz podreczny (1 = puste)
+        1, // SEM_WEJSCIE_1          - wejscie #2 bagaz podreczny (1 = puste)
+        1, // SEM_WEJSCIE_2          - wejscie #3 tylne dla rowerow (1 = puste)
+        0, // SEM_ZAWIADOWCA_ZADANIE - 0 = Zawiadowca spi, dopoki pociag go nie obudzi
+        0  // SEM_KIERUNEK_OGLOSZONY - 0 = Maszynista czeka, az Zawiadowca oglosi A/B
+    };
+
+    // Ustawiamy wartosc startowa kazdego semafora w zestawie przez semctl(..., SETVAL, ...)
+    for (int i = 0; i < LICZBA_SEMAFOROW; i++) {
+        union semun arg;
+        arg.val = wartosci_startowe[i];
+        if (semctl(semid, i, SETVAL, arg) == -1) {
+            ostrzezenie_systemowe("ipc: semctl(SETVAL)");
+            semctl(semid, 0, IPC_RMID); // sprzatamy zestaw, jesli cos poszlo nie tak
+            return -1;
+        }
+    }
+
+    return semid;
+}
+
+// Pobiera ID istniejacego zestawu semaforow (wywoluja procesy potomne)
+int sem_dolacz(key_t klucz) {
+    // Bez IPC_CREAT - otwieramy tylko zestaw utworzony wczesniej przez main
+    int semid = semget(klucz, LICZBA_SEMAFOROW, UPRAWNIENIA_IPC);
+    if (semid == -1) {
+        ostrzezenie_systemowe("ipc: semget(dolacz)");
+        return -1;
+    }
+    return semid;
+}
+
+// Wspolna funkcja pomocnicza (widoczna tylko w tym pliku): zmienia semafor o 'zmiana' (-1 lub +1)
+static int sem_zmien(int semid, int nr_semafora, short zmiana) {
+    if (semid == -1 || nr_semafora < 0 || nr_semafora >= LICZBA_SEMAFOROW) {
+        return -1;
+    }
+
+    // Struktura opisujaca pojedyncza operacje dla funkcji systemowej semop()
+    struct sembuf operacja;
+    operacja.sem_num = (unsigned short)nr_semafora; // ktory semafor z tablicy (0..6)
+    operacja.sem_op = zmiana;                      // -1 = opusc (czekaj), +1 = podnies (zwolnij)
+    operacja.sem_flg = 0;                           // 0 = normalne zachowanie (usypia, gdy trzeba)
+
+    // Petla ponawia semop(), jesli zostalo przerwane przez sygnal (EINTR)
+    while (semop(semid, &operacja, 1) == -1) {
+        if (errno == EINTR) {
+            continue;
+        }
+        ostrzezenie_systemowe("ipc: semop");
+        return -1;
+    }
+    return 0;
+}
+
+// Opuszcza semafor o 1 (zajmuje dostep lub czeka, jesli zajety)
+int sem_opusc(int semid, int nr_semafora) {
+    return sem_zmien(semid, nr_semafora, -1);
+}
+
+// Podnosi semafor o 1 (zwalnia dostep i budzi czekajacy proces)
+int sem_podnies(int semid, int nr_semafora) {
+    return sem_zmien(semid, nr_semafora, +1);
+}
+
+// Usuwa caly zestaw semaforow z systemu Linux (IPC_RMID)
+int sem_usun(int semid) {
+    if (semid == -1) {
+        return 0;
+    }
+
+    // Przy IPC_RMID drugi argument (nr semafora) jest ignorowany, wiec podajemy 0
+    if (semctl(semid, 0, IPC_RMID) == -1) {
+        ostrzezenie_systemowe("ipc: semctl(IPC_RMID)");
         return -1;
     }
     return 0;

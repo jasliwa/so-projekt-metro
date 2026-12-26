@@ -1,5 +1,5 @@
 /*
- * ipc.h - wspolna pamiec dzielona (SHM) i narzedzia komunikacji miedzyprocesowej
+ * ipc.h - pamiec dzielona (SHM) i semafory (SEM) System V
  */
 
 #ifndef METRO_IPC_H
@@ -19,11 +19,24 @@
 #define WEJSCIE_BAGAZ_2       1
 #define WEJSCIE_ROWER         2
 
+// Indeksy pojedynczych semaforow w naszym wspolnym zestawie (tablicy) semaforow.
+// Ostatni element (LICZBA_SEMAFOROW) automatycznie podaje ich laczna liczbe (= 7).
+typedef enum {
+    SEM_SHM = 0,            // start 1: klodka (mutex) na pamiec dzielona StanStacji
+    SEM_STACJA,             // start 1: na stacji stoi max 1 pociag naraz
+    SEM_WEJSCIE_0,          // start 1: wejscie #1 (bagaz podreczny, max 1 osoba naraz)
+    SEM_WEJSCIE_1,          // start 1: wejscie #2 (bagaz podreczny, max 1 osoba naraz)
+    SEM_WEJSCIE_2,          // start 1: wejscie #3 (tylne dla rowerow, max 1 osoba naraz)
+    SEM_ZAWIADOWCA_ZADANIE, // start 0: sygnal dla Zawiadowcy, zeby oglosil kierunek
+    SEM_KIERUNEK_OGLOSZONY, // start 0: odpowiedz Zawiadowcy dla Maszynisty, ze kierunek gotowy
+    LICZBA_SEMAFOROW        // laczna liczba semaforow w zestawie (7)
+} IndeksSemafora;
+
 // Glowna struktura trzymana w pamieci dzielonej (widoczna dla wszystkich procesow)
 typedef struct {
     // Wspolna konfiguracja i sciezka do potoku FIFO loggera
     Konfiguracja cfg;
-    char sciezka_fifo[MAX_DLUGOSC_SCIEZKI];
+    char         sciezka_fifo[MAX_DLUGOSC_SCIEZKI];
 
     // Numery PID waznych procesow (przydatne m.in. do wysylania sygnalow)
     pid_t pid_main;
@@ -46,7 +59,7 @@ typedef struct {
     int rowerow_w_pociagu; // ile rowerow jest w stojacym pociagu (<= R)
 
     // Stan 3 wejsc do pociagu (w kazdym wejsciu moze byc max 1 osoba naraz)
-    int w_wejsciu[LICZBA_WEJSC];       // 0 = wejscie puste, 1 = ktos wlasnie przechodzi
+    int w_wejsciu[LICZBA_WEJSC]; // 0 = wejscie puste, 1 = ktos wlasnie przechodzi
     int kolejka_wejscie[LICZBA_WEJSC]; // ile osob czeka w kolejce do danego wejscia
 
     // Statystyki symulacji (do podsumowania w logu)
@@ -58,7 +71,7 @@ typedef struct {
 
 /* --- Funkcje klucza IPC i pamieci dzielonej (napisane w src/ipc.c) --- */
 
-// Tworzy klucz IPC za pomoca ftok() na podstawie katalogu projektu i literki (np. 'M')
+// Tworzy klucz IPC za pomoca ftok() na podstawie katalogu projektu i literki (np. 'M', 'S')
 // Zwraca klucz lub -1 przy bledzie
 key_t utworz_klucz_ipc(char id_projektu);
 
@@ -77,5 +90,27 @@ int shm_odlacz(StanStacji *stan);
 // Usuwa segment pamieci dzielonej z systemu Linux (shmctl + IPC_RMID)
 // Wywoluje tylko proces main przy sprzataniu. Zwraca 0 = OK, -1 = blad
 int shm_usun(int shmid);
+
+/* --- Funkcje semaforow System V (napisane w src/ipc.c) --- */
+
+// Tworzy zestaw semaforow (uprawnienia 0600) i ustawia ich wartosci poczatkowe
+// Wywoluje tylko proces main. Zwraca semid (>= 0) lub -1 przy bledzie
+int sem_utworz(key_t klucz);
+
+// Pobiera ID istniejacego zestawu semaforow (dla procesow potomnych)
+// Zwraca semid (>= 0) lub -1 przy bledzie
+int sem_dolacz(key_t klucz);
+
+// Opuszcza wybrany semafor o 1 (operacja P / lock / czekanie bez obciazania CPU)
+// Zwraca 0 = OK, -1 = blad
+int sem_opusc(int semid, int nr_semafora);
+
+// Podnosi wybrany semafor o 1 (operacja V / unlock / obudzenie czekajacego procesu)
+// Zwraca 0 = OK, -1 = blad
+int sem_podnies(int semid, int nr_semafora);
+
+// Usuwa caly zestaw semaforow z systemu Linux (semctl + IPC_RMID)
+// Wywoluje tylko proces main przy sprzataniu. Zwraca 0 = OK, -1 = blad
+int sem_usun(int semid);
 
 #endif

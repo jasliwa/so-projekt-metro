@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,6 +105,17 @@ int main(int argc, char *argv[]) {
     if (argc < 4) { // sprawdzamy, czy main.c przekazal wszystkie 3 parametry
         fprintf(stderr, "Uzycie wewnetrzne: %s <sciezka_fifo> <plik_logow> <kolory: 1|0>\n", argv[0]);
         return EXIT_FAILURE;
+    }
+
+    // Logger ignoruje Ctrl+C (SIGINT), zeby zdazyl odebrac i zapisac ostatnie logi sprzatania.
+    // Sam zakonczy prace czysto, gdy wszyscy nadawcy zamkna FIFO (read() zwroci wtedy 0).
+    struct sigaction sa_ign;
+    memset(&sa_ign, 0, sizeof(sa_ign));
+    sa_ign.sa_handler = SIG_IGN;
+    sigemptyset(&sa_ign.sa_mask);
+    sa_ign.sa_flags = 0;
+    if (sigaction(SIGINT, &sa_ign, NULL) == -1) {
+        ostrzezenie_systemowe("logger: sigaction(SIGINT)");
     }
 
     const char *sciezka_fifo = argv[1]; // sciezka do potoku FIFO

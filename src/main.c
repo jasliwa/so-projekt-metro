@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -103,13 +104,40 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    // 7. Tworzymy dwie kolejki komunikatow: dla Kasy ('K') i dla Pociagu ('T'), uprawnienia 0600
+    key_t klucz_kasa = utworz_klucz_ipc(ID_KOLEJKA_KASA);
+    key_t klucz_pociag = utworz_klucz_ipc(ID_KOLEJKA_POCIAG);
+    if (klucz_kasa == (key_t)-1 || klucz_pociag == (key_t)-1) {
+        sem_usun(semid);
+        shm_odlacz(stan);
+        shm_usun(shmid);
+        return EXIT_FAILURE;
+    }
+
+    int msgid_kasa = msg_utworz(klucz_kasa);
+    if (msgid_kasa == -1) {
+        sem_usun(semid);
+        shm_odlacz(stan);
+        shm_usun(shmid);
+        return EXIT_FAILURE;
+    }
+
+    int msgid_pociag = msg_utworz(klucz_pociag);
+    if (msgid_pociag == -1) {
+        msg_usun(msgid_kasa);
+        sem_usun(semid);
+        shm_odlacz(stan);
+        shm_usun(shmid);
+        return EXIT_FAILURE;
+    }
+
     // Zapisujemy konfiguracje i nasz PID w pamieci dzielonej (pod ochrona semafora SEM_SHM)
     sem_opusc(semid, SEM_SHM);
     stan->cfg = cfg;
     stan->pid_main = getpid();
     sem_podnies(semid, SEM_SHM);
 
-    // 7. Tworzymy unikalna nazwe potoku FIFO (z naszym UID i PID, zeby nie kolidowac na torusie)
+    // 8. Tworzymy unikalna nazwe potoku FIFO (z naszym UID i PID, zeby nie kolidowac na torusie)
     char sciezka_fifo[MAX_DLUGOSC_SCIEZKI];
     snprintf(sciezka_fifo, sizeof(sciezka_fifo), "%s_%u_%d",
              PREFIKS_FIFO_LOG, (unsigned int)getuid(), (int)getpid());
@@ -120,16 +148,20 @@ int main(int argc, char *argv[]) {
 
     // mkfifo() tworzy specjalny plik potoku nazwanego z uprawnieniami 0600
     if (mkfifo(sciezka_fifo, UPRAWNIENIA_PLIKU) == -1) {
+        msg_usun(msgid_pociag);
+        msg_usun(msgid_kasa);
         sem_usun(semid);
         shm_odlacz(stan);
         shm_usun(shmid);
         blad_krytyczny("main: mkfifo");
     }
 
-    // 8. Uruchamiamy osobny proces ./bin/logger przez fork() + execv()
+    // 9. Uruchamiamy osobny proces ./bin/logger przez fork() + execv()
     pid_t pid_loggera = uruchom_loggera(sciezka_fifo, cfg.plik_logow, cfg.uzyj_kolorow);
     if (pid_loggera == -1) {
         unlink(sciezka_fifo); // sprzatamy plik FIFO z /tmp przed wyjsciem z bledem
+        msg_usun(msgid_pociag);
+        msg_usun(msgid_kasa);
         sem_usun(semid);
         shm_odlacz(stan);
         shm_usun(shmid);
@@ -140,31 +172,52 @@ int main(int argc, char *argv[]) {
     stan->pid_logger = pid_loggera;
     sem_podnies(semid, SEM_SHM);
 
-    // 9. Otwieramy nasz koniec FIFO do zapisu (budzi loggera czekajacego w O_RDONLY)
+    // 10. Otwieramy nasz koniec FIFO do zapisu (budzi loggera czekajacego w O_RDONLY)
     if (logger_polacz(sciezka_fifo) != 0) {
         unlink(sciezka_fifo);
         waitpid(pid_loggera, NULL, 0); // odbieramy dziecko, zeby nie zostal zombie
+        msg_usun(msgid_pociag);
+        msg_usun(msgid_kasa);
         sem_usun(semid);
         shm_odlacz(stan);
         shm_usun(shmid);
         return EXIT_FAILURE;
     }
 
-    // 10. Logujemy informacje o utworzonych zasobach IPC i testujemy komunikaty rol
-    logger_wyslij(ROLA_MAIN,       "Utworzono IPC: SHM (shmid=%d, %zu B), SEM (semid=%d, %d semaforow), logger PID=%d.",
-                  shmid, sizeof(StanStacji), semid, LICZBA_SEMAFOROW, (int)pid_loggera);
+    // 11. Logujemy utworzone zasoby IPC i robimy krotki test wysylania/odbioru w kolejce Kasy
+    logger_wyslij(ROLA_MAIN, "Utworzono IPC: SHM=%d (%zu B), SEM=%d (%d sem.), MSG_KASA=%d, MSG_POCIAG=%d.",
+                  shmid, sizeof(StanStacji), semid, LICZBA_SEMAFOROW, msgid_kasa, msgid_pociag);
+
+    // Test kolejki Kasy: wysylamy jedna paczke testowa i od razu ja odbieramy przez msgrcv()
+    KomunikatKasa test_wysylka;
+    memset(&test_wysylka, 0, sizeof(test_wysylka));
+    test_wysylka.mtype = MSG_TYP_VIP;
+    test_wysylka.pid_pasazera = getpid();
+    test_wysylka.kierunek = KIERUNEK_A;
+    test_wysylka.czy_vip = true;
+
+    if (msg_wyslij(msgid_kasa, &test_wysylka, sizeof(test_wysylka)) == 0) {
+        KomunikatKasa test_odbior;
+        memset(&test_odbior, 0, sizeof(test_odbior));
+        // Odbieramy z typem -2 (najpierw VIP=1, potem zwykly=2)
+        if (msg_odbierz(msgid_kasa, &test_odbior, sizeof(test_odbior), MSG_TYP_ODBIERZ_ZADANIE) == 0) {
+            logger_wyslij(ROLA_KASA, "Test MSG OK: odebrano prosbe (mtype=%ld, PID=%d, kierunek=%s).",
+                          test_odbior.mtype, (int)test_odbior.pid_pasazera,
+                          kierunek_na_tekst(test_odbior.kierunek));
+        }
+    }
+
     logger_wyslij(ROLA_ZAWIADOWCA, "Zawiadowca: oglaszam kierunek A dla najblizszego pociagu.");
-    logger_wyslij(ROLA_KASA,       "Kasa: stanowisko gotowe do sprzedazy biletow.");
     logger_wyslij(ROLA_MASZYNISTA, "Maszynista: pociag #1 czeka na wjazd na stacje (P=%d, R=%d).",
                   stan->cfg.pojemnosc_pociagu, stan->cfg.max_rowerow);
-    logger_wyslij(ROLA_PASAZER,    "Pasazer: podchodze do kasy po bilet.");
-    logger_wyslij(ROLA_VIP,        "VIP: wchodze na peron bez kolejki.");
-    logger_wyslij(ROLA_MAIN,       "Koncze test i sprzatam wszystkie zasoby (FIFO + SHM + SEM).");
+    logger_wyslij(ROLA_PASAZER, "Pasazer: podchodze do kasy po bilet.");
+    logger_wyslij(ROLA_VIP, "VIP: wchodze na peron bez kolejki.");
+    logger_wyslij(ROLA_MAIN, "Koncze test i sprzatam wszystkie zasoby (FIFO + SHM + SEM + MSG).");
 
-    // 11. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i konczy prace
+    // 12. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i konczy prace
     logger_rozlacz();
 
-    // 12. Czekamy blokujaco na zakonczenie procesu loggera i odbieramy go (brak zombie)
+    // 13. Czekamy blokujaco na zakonczenie procesu loggera i odbieramy go (brak zombie)
     int status_dziecka = 0;
     while (waitpid(pid_loggera, &status_dziecka, 0) == -1) {
         if (errno == EINTR) {
@@ -174,10 +227,12 @@ int main(int argc, char *argv[]) {
         break;
     }
 
-    // 13. Usuwamy plik potoku FIFO z /tmp oraz zasoby IPC z systemu (SEM + SHM)
+    // 14. Usuwamy plik potoku FIFO z /tmp oraz wszystkie zasoby IPC z systemu (MSG + SEM + SHM)
     if (unlink(sciezka_fifo) == -1) {
         ostrzezenie_systemowe("main: unlink(FIFO)");
     }
+    msg_usun(msgid_pociag);
+    msg_usun(msgid_kasa);
     sem_usun(semid);
     shm_odlacz(stan);
     shm_usun(shmid);

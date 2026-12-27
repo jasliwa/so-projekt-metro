@@ -1,5 +1,5 @@
 /*
- * ipc.c - implementacja mechanizmow IPC System V (pamiec dzielona SHM i semafory SEM)
+ * ipc.c - implementacja mechanizmow IPC (pamiec dzielona SHM, semafory SEM, kolejki MSG)
  */
 
 #include "ipc.h"
@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/ipc.h>
+#include <sys/msg.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 
@@ -201,6 +202,85 @@ int sem_usun(int semid) {
     // Przy IPC_RMID drugi argument (nr semafora) jest ignorowany, wiec podajemy 0
     if (semctl(semid, 0, IPC_RMID) == -1) {
         ostrzezenie_systemowe("ipc: semctl(IPC_RMID)");
+        return -1;
+    }
+    return 0;
+}
+
+/* ==================== KOLEJKI KOMUNIKATOW (MSG) ==================== */
+
+// Tworzy nowa kolejke komunikatow z uprawnieniami 0600 (wywoluje tylko main)
+int msg_utworz(key_t klucz) {
+    // msgget() tworzy kolejke w jadrze Linuksa (IPC_CREAT) tylko dla wlasciciela (0600)
+    int msgid = msgget(klucz, IPC_CREAT | UPRAWNIENIA_IPC);
+    if (msgid == -1) {
+        ostrzezenie_systemowe("ipc: msgget(utworz)");
+        return -1;
+    }
+    return msgid;
+}
+
+// Pobiera ID istniejacej kolejki komunikatow (wywoluja procesy potomne)
+int msg_dolacz(key_t klucz) {
+    // Bez IPC_CREAT - otwieramy tylko kolejke utworzona wczesniej przez main
+    int msgid = msgget(klucz, UPRAWNIENIA_IPC);
+    if (msgid == -1) {
+        ostrzezenie_systemowe("ipc: msgget(dolacz)");
+        return -1;
+    }
+    return msgid;
+}
+
+// Wysyla strukture do kolejki komunikatow przez msgsnd()
+int msg_wyslij(int msgid, const void *komunikat, size_t rozmiar_caly) {
+    // Sprawdzamy, czy mamy poprawne ID kolejki, adres struktury i rozmiar wiekszy niz samo mtype
+    if (msgid == -1 || komunikat == NULL || rozmiar_caly <= sizeof(long)) {
+        return -1;
+    }
+
+    // msgsnd() wymaga rozmiaru samej tresci BEZ pierwszego pola 'long mtype'
+    size_t rozmiar_tresci = rozmiar_caly - sizeof(long);
+
+    // Flaga 0 oznacza normalne czekanie bez zuzycia CPU, gdyby kolejka byla chwilowo pelna
+    while (msgsnd(msgid, komunikat, rozmiar_tresci, 0) == -1) {
+        if (errno == EINTR) {
+            continue; // sygnal przerwal czekanie - ponawiamy wysylanie
+        }
+        ostrzezenie_systemowe("ipc: msgsnd");
+        return -1;
+    }
+    return 0;
+}
+
+// Odbiera z kolejki wiadomosc o zadanym typie (np. -2 dla VIP/zwykly lub PID dla odpowiedzi)
+int msg_odbierz(int msgid, void *komunikat, size_t rozmiar_caly, long typ) {
+    if (msgid == -1 || komunikat == NULL || rozmiar_caly <= sizeof(long)) {
+        return -1;
+    }
+
+    // msgrcv() rowniez wymaga rozmiaru samej tresci BEZ pierwszego pola 'long mtype'
+    size_t rozmiar_tresci = rozmiar_caly - sizeof(long);
+
+    // Flaga 0 oznacza, ze proces grzecznie zasypia bez obciazania CPU, dopoki nie przyjdzie paczka
+    while (msgrcv(msgid, komunikat, rozmiar_tresci, typ, 0) == -1) {
+        if (errno == EINTR) {
+            continue; // sygnal przerwal czekanie - wracamy do odbierania
+        }
+        ostrzezenie_systemowe("ipc: msgrcv");
+        return -1;
+    }
+    return 0;
+}
+
+// Usuwa kolejke komunikatow z systemu Linux (IPC_RMID)
+int msg_usun(int msgid) {
+    if (msgid == -1) {
+        return 0;
+    }
+
+    // msgctl() z IPC_RMID usuwa kolejke i budzi ewentualne czekajace procesy z bledem EIDRM
+    if (msgctl(msgid, IPC_RMID, NULL) == -1) {
+        ostrzezenie_systemowe("ipc: msgctl(IPC_RMID)");
         return -1;
     }
     return 0;

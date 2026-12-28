@@ -8,7 +8,7 @@ CFLAGS = -std=c11 -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L \
 .PHONY: all clean
 
 # Domyslny cel - buduje wszystkie programy projektu
-all: bin/main bin/logger bin/zawiadowca bin/kasa
+all: bin/main bin/logger bin/zawiadowca bin/kasa bin/maszynista bin/generator bin/pasazer
 
 # Program glowny
 bin/main: src/main.c src/utils.c src/logger_klient.c src/ipc.c include/common.h include/config.h include/logger.h include/ipc.h
@@ -29,6 +29,21 @@ bin/zawiadowca: src/zawiadowca.c src/utils.c src/logger_klient.c src/ipc.c inclu
 bin/kasa: src/kasa.c src/utils.c src/logger_klient.c src/ipc.c include/common.h include/config.h include/logger.h include/ipc.h
 	mkdir -p bin logs
 	$(CC) $(CFLAGS) src/kasa.c src/utils.c src/logger_klient.c src/ipc.c -o bin/kasa
+
+# Osobny proces Maszynisty (jeden proces na kazdy z N pociagow)
+bin/maszynista: src/maszynista.c src/utils.c src/logger_klient.c src/ipc.c include/common.h include/config.h include/logger.h include/ipc.h
+	mkdir -p bin logs
+	$(CC) $(CFLAGS) src/maszynista.c src/utils.c src/logger_klient.c src/ipc.c -o bin/maszynista
+
+# Osobny proces Generatora pasazerow (2 watki pthread: tworzenie + sprzatanie zombie)
+bin/generator: src/generator.c src/utils.c src/logger_klient.c src/ipc.c include/common.h include/config.h include/logger.h include/ipc.h
+	mkdir -p bin logs
+	$(CC) $(CFLAGS) src/generator.c src/utils.c src/logger_klient.c src/ipc.c -o bin/generator
+
+# Osobny proces Pasazera (kupuje bilet, wsiada do pociagu i odbywa podroz)
+bin/pasazer: src/pasazer.c src/utils.c src/logger_klient.c src/ipc.c include/common.h include/config.h include/logger.h include/ipc.h
+	mkdir -p bin logs
+	$(CC) $(CFLAGS) src/pasazer.c src/utils.c src/logger_klient.c src/ipc.c -o bin/pasazer
 
 # Czyszczenie plikow wynikowych i logow
 clean:

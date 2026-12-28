@@ -34,10 +34,13 @@ typedef struct {
     pid_t pid_loggera;
     pid_t pid_zawiadowca;
     pid_t pid_kasa;
+    pid_t pid_generator;
+    pid_t pid_maszynistow[MAX_POCIAGOW];
+    int liczba_maszynistow;
 } ZasobyMain;
 
 // Funkcja wywolywana automatycznie przez Linux po nacisnieciu Ctrl+C (SIGINT) lub SIGTERM.
-// Wewnatrz obslugi sygnalu NIE wolno wywolywac printf ani IPC - ustawiamy tylko prosta flage!
+// Wewnatrz obslugi sygnalu NIE wolno wywolywac printf ani IPC - zapisujemy tu tylko numer sygnalu
 static void obsluga_sygnalu_konca(int numer_sygnalu) {
     przerwano_sygnalem = numer_sygnalu;
 }
@@ -48,7 +51,7 @@ static int zainstaluj_obsluge_sygnalow(void) {
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = obsluga_sygnalu_konca; // funkcja, ktora uruchomi sie po nadejsciu sygnalu
     sigemptyset(&sa.sa_mask); // podczas obslugi nie blokujemy dodatkowych sygnalow
-    sa.sa_flags = 0; // brak SA_RESTART - przerwane czekanie od razu odda sterowanie
+    sa.sa_flags = 0; // brak dodatkowych opcji (domyslne zachowanie)
 
     if (sigaction(SIGINT, &sa, NULL) == -1) {
         ostrzezenie_systemowe("main: sigaction(SIGINT)");
@@ -79,7 +82,7 @@ static void odbierz_proces(pid_t *pid, const char *nazwa) {
 }
 
 // Sprzata w bezpiecznej kolejnosci wszystkie zasoby, ktore zdazyly powstac
-// (najpierw procesy robocze, potem logger i FIFO, na koncu kolejki MSG, semafory SEM i pamiec SHM)
+// (najpierw generator i procesy robocze, potem logger i FIFO, na koncu MSG, SEM i SHM)
 static void posprzataj_zasoby(ZasobyMain *z) {
     // 1. Dajemy wszystkim procesom potomnym znak zakonczenia w pamieci dzielonej
     if (z->stan != NULL && z->semid != -1) {
@@ -88,11 +91,19 @@ static void posprzataj_zasoby(ZasobyMain *z) {
         sem_podnies(z->semid, SEM_SHM);
     }
 
-    // 2. Odbieramy procesy robocze (Kasa i Zawiadowca) zanim zamkniemy loggera i usuniemy IPC
+    // 2. Odbieramy generator (on najpierw odbierze wszystkich pasazerow w swoim 2. watku!)
+    odbierz_proces(&z->pid_generator, "main: waitpid(generator)");
+
+    // 3. Odbieramy wszystkich uruchomionych maszynistow, Kase i Zawiadowce
+    for (int i = 0; i < z->liczba_maszynistow; i++) {
+        odbierz_proces(&z->pid_maszynistow[i], "main: waitpid(maszynista)");
+    }
+    z->liczba_maszynistow = 0;
+
     odbierz_proces(&z->pid_kasa, "main: waitpid(kasa)");
     odbierz_proces(&z->pid_zawiadowca, "main: waitpid(zawiadowca)");
 
-    // 3. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i logger sam konczy prace
+    // 4. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i logger sam konczy prace
     if (z->logger_polaczony) {
         logger_rozlacz();
         z->logger_polaczony = false;
@@ -101,10 +112,10 @@ static void posprzataj_zasoby(ZasobyMain *z) {
         kill(z->pid_loggera, SIGTERM);
     }
 
-    // 4. Odbieramy proces loggera przez waitpid(), zeby nie zostal zaden proces zombie
+    // 5. Odbieramy proces loggera przez waitpid(), zeby nie zostal zaden proces zombie
     odbierz_proces(&z->pid_loggera, "main: waitpid(logger)");
 
-    // 5. Usuwamy plik potoku FIFO z katalogu /tmp
+    // 6. Usuwamy plik potoku FIFO z katalogu /tmp
     if (z->fifo_utworzone) {
         if (unlink(z->sciezka_fifo) == -1) {
             ostrzezenie_systemowe("main: unlink(FIFO)");
@@ -112,7 +123,7 @@ static void posprzataj_zasoby(ZasobyMain *z) {
         z->fifo_utworzone = false;
     }
 
-    // 6. Usuwamy zasoby IPC z systemu Linux (kazda funkcja sama ignoruje -1 lub NULL)
+    // 7. Usuwamy zasoby IPC z systemu Linux (kazda funkcja sama ignoruje -1 lub NULL)
     msg_usun(z->msgid_pociag);
     z->msgid_pociag = -1;
 
@@ -167,7 +178,7 @@ static pid_t uruchom_loggera(char *sciezka_fifo, char *plik_logow, bool uzyj_kol
 }
 
 // Funkcja uruchamiajaca prosty program potomny bez argumentow przez fork() + execv()
-// (uzywana m.in. do ./bin/zawiadowca oraz ./bin/kasa). Zwraca PID dziecka lub -1 przy bledzie.
+// (uzywana do ./bin/zawiadowca, ./bin/kasa oraz ./bin/generator). Zwraca PID lub -1 przy bledzie.
 static pid_t uruchom_program(const char *sciezka_programu) {
     pid_t pid = fork();
     if (pid == -1) {
@@ -185,6 +196,32 @@ static pid_t uruchom_program(const char *sciezka_programu) {
         };
 
         execv(program, argumenty); // podmienia proces dziecka na wskazany program
+        blad_krytyczny(sciezka_programu);
+    }
+
+    return pid;
+}
+
+// Uruchamia program potomny przekazujac mu jeden argument liczbowy w argv[1] (np. numer pociagu)
+static pid_t uruchom_program_z_numerem(const char *sciezka_programu, int numer) {
+    pid_t pid = fork();
+    if (pid == -1) {
+        return -1;
+    }
+
+    if (pid == 0) {
+        char program[MAX_DLUGOSC_SCIEZKI];
+        char numer_tekst[16];
+        snprintf(program, sizeof(program), "%s", sciezka_programu);
+        snprintf(numer_tekst, sizeof(numer_tekst), "%d", numer);
+
+        char *argumenty[] = {
+            program,     // argv[0]
+            numer_tekst, // argv[1] = np. "1", "2", "3"
+            NULL
+        };
+
+        execv(program, argumenty);
         blad_krytyczny(sciezka_programu);
     }
 
@@ -229,6 +266,10 @@ int main(int argc, char *argv[]) {
     zasoby.pid_loggera = -1;
     zasoby.pid_zawiadowca = -1;
     zasoby.pid_kasa = -1;
+    zasoby.pid_generator = -1;
+    for (int i = 0; i < MAX_POCIAGOW; i++) {
+        zasoby.pid_maszynistow[i] = -1;
+    }
 
     // 5. Tworzymy klucz IPC oraz segment pamieci dzielonej (uprawnienia 0600)
     key_t klucz_shm = utworz_klucz_ipc(ID_PAMIEC_DZIELONA);
@@ -318,7 +359,7 @@ int main(int argc, char *argv[]) {
                   zasoby.shmid, sizeof(StanStacji), zasoby.semid, LICZBA_SEMAFOROW,
                   zasoby.msgid_kasa, zasoby.msgid_pociag);
 
-    // 11. Uruchamiamy procesy potomne symulacji: Zawiadowce i Kase przez fork() + execv()
+    // 11. Uruchamiamy wszystkie procesy symulacji: Zawiadowce, Kase, N Maszynistow i Generator
     zasoby.pid_zawiadowca = uruchom_program("./bin/zawiadowca");
     if (zasoby.pid_zawiadowca == -1) {
         ostrzezenie_systemowe("main: fork(zawiadowca)");
@@ -333,15 +374,38 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    for (int i = 0; i < cfg.liczba_pociagow; i++) {
+        pid_t pid_m = uruchom_program_z_numerem("./bin/maszynista", i + 1);
+        if (pid_m == -1) {
+            ostrzezenie_systemowe("main: fork(maszynista)");
+            posprzataj_zasoby(&zasoby);
+            return EXIT_FAILURE;
+        }
+        zasoby.pid_maszynistow[i] = pid_m;
+        zasoby.liczba_maszynistow++;
+    }
+
+    zasoby.pid_generator = uruchom_program("./bin/generator");
+    if (zasoby.pid_generator == -1) {
+        ostrzezenie_systemowe("main: fork(generator)");
+        posprzataj_zasoby(&zasoby);
+        return EXIT_FAILURE;
+    }
+
     sem_opusc(zasoby.semid, SEM_SHM);
     zasoby.stan->pid_zawiadowca = zasoby.pid_zawiadowca;
     zasoby.stan->pid_kasa = zasoby.pid_kasa;
+    zasoby.stan->pid_generator = zasoby.pid_generator;
+    for (int i = 0; i < zasoby.liczba_maszynistow; i++) {
+        zasoby.stan->pid_maszynistow[i] = zasoby.pid_maszynistow[i];
+    }
     sem_podnies(zasoby.semid, SEM_SHM);
 
-    logger_wyslij(ROLA_MAIN, "Uruchomiono procesy: Zawiadowca (PID=%d), Kasa (PID=%d).",
-                  (int)zasoby.pid_zawiadowca, (int)zasoby.pid_kasa);
+    logger_wyslij(ROLA_MAIN, "Uruchomiono procesy: Zawiadowca=%d, Kasa=%d, Generator=%d, Maszynistow=%d.",
+                  (int)zasoby.pid_zawiadowca, (int)zasoby.pid_kasa,
+                  (int)zasoby.pid_generator, zasoby.liczba_maszynistow);
 
-    // 12. Czekamy ustalony czas (-d) albo krotka chwile (0.5 s), zeby procesy zdazyly sie zameldowac
+    // 12. Czekamy ustalony czas (-d) albo krotka chwile (0.8 s), zeby procesy i pasazerowie sie zameldowali
     if (cfg.czas_symulacji_s > 0) {
         logger_wyslij(ROLA_MAIN, "Symulacja dziala przez %d s (Ctrl+C konczy wczesniej)...",
                       cfg.czas_symulacji_s);
@@ -353,8 +417,8 @@ int main(int argc, char *argv[]) {
             czekaj_ms(100);
         }
     } else {
-        // Krotki postoj 0.5 s w trybie testowym, zeby Zawiadowca i Kasa zdazyly wypisac log startowy
-        for (int i = 0; i < 5; i++) {
+        // Krotki postoj 0.8 s w trybie testowym, zeby wszystkie role i pierwsi pasazerowie zdazyli sie zameldowac
+        for (int i = 0; i < 8; i++) {
             if (przerwano_sygnalem != 0) {
                 break;
             }
@@ -363,13 +427,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (przerwano_sygnalem != 0) {
-        logger_wyslij(ROLA_OSTRZEZENIE, "Otrzymano sygnal %d - zamykam procesy i sprzatam zasoby.",
+        logger_wyslij(ROLA_OSTRZEZENIE, "Otrzymano sygnal %d - zamykam wszystkie procesy i sprzatam zasoby.",
                       (int)przerwano_sygnalem);
     } else {
-        logger_wyslij(ROLA_MAIN, "Koncze prace - wysylam sygnal zakonczenia procesom i sprzatam zasoby.");
+        logger_wyslij(ROLA_MAIN, "Koncze prace - zamykam wszystkie procesy i sprzatam zasoby.");
     }
 
-    // 13. Jedno wspolne sprzatanie (koniec_symulacji -> waitpid dzieci -> logger -> FIFO -> IPC)
+    // 13. Jedno wspolne sprzatanie (koniec_symulacji -> generator -> maszynisci/kasa/zawiadowca -> logger -> FIFO -> IPC)
     posprzataj_zasoby(&zasoby);
 
     printf("\n[MAIN] Zakonczono prace. Logi zapisano w pliku: %s\n", cfg.plik_logow);

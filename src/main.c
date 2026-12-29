@@ -94,16 +94,26 @@ static void posprzataj_zasoby(ZasobyMain *z) {
     // 2. Odbieramy generator (on najpierw odbierze wszystkich pasazerow w swoim 2. watku!)
     odbierz_proces(&z->pid_generator, "main: waitpid(generator)");
 
-    // 3. Odbieramy wszystkich uruchomionych maszynistow, Kase i Zawiadowce
+    // 3. Odbieramy wszystkich uruchomionych maszynistow
     for (int i = 0; i < z->liczba_maszynistow; i++) {
         odbierz_proces(&z->pid_maszynistow[i], "main: waitpid(maszynista)");
     }
     z->liczba_maszynistow = 0;
 
+    // 4. Budzimy Kase spiaca w msgrcv() koperta z pid_pasazera == 0 (prawdziwy pasazer ma getpid() > 0)
+    if (z->pid_kasa > 0 && z->msgid_kasa != -1) {
+        KomunikatKasa zamkniecie;
+        memset(&zamkniecie, 0, sizeof(zamkniecie));
+        zamkniecie.mtype = MSG_TYP_VIP;
+        zamkniecie.pid_pasazera = 0; // umowny sygnal dla kasa.c: "zamknij okienko i zakoncz"
+        msg_wyslij(z->msgid_kasa, &zamkniecie, sizeof(zamkniecie));
+    }
     odbierz_proces(&z->pid_kasa, "main: waitpid(kasa)");
+
+    // 5. Odbieramy Zawiadowce
     odbierz_proces(&z->pid_zawiadowca, "main: waitpid(zawiadowca)");
 
-    // 4. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i logger sam konczy prace
+    // 6. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i logger sam konczy prace
     if (z->logger_polaczony) {
         logger_rozlacz();
         z->logger_polaczony = false;
@@ -112,10 +122,10 @@ static void posprzataj_zasoby(ZasobyMain *z) {
         kill(z->pid_loggera, SIGTERM);
     }
 
-    // 5. Odbieramy proces loggera przez waitpid(), zeby nie zostal zaden proces zombie
+    // 7. Odbieramy proces loggera przez waitpid(), zeby nie zostal zaden proces zombie
     odbierz_proces(&z->pid_loggera, "main: waitpid(logger)");
 
-    // 6. Usuwamy plik potoku FIFO z katalogu /tmp
+    // 8. Usuwamy plik potoku FIFO z katalogu /tmp
     if (z->fifo_utworzone) {
         if (unlink(z->sciezka_fifo) == -1) {
             ostrzezenie_systemowe("main: unlink(FIFO)");
@@ -123,7 +133,7 @@ static void posprzataj_zasoby(ZasobyMain *z) {
         z->fifo_utworzone = false;
     }
 
-    // 7. Usuwamy zasoby IPC z systemu Linux (kazda funkcja sama ignoruje -1 lub NULL)
+    // 9. Usuwamy zasoby IPC z systemu Linux (kazda funkcja sama ignoruje -1 lub NULL)
     msg_usun(z->msgid_pociag);
     z->msgid_pociag = -1;
 
@@ -405,7 +415,7 @@ int main(int argc, char *argv[]) {
                   (int)zasoby.pid_zawiadowca, (int)zasoby.pid_kasa,
                   (int)zasoby.pid_generator, zasoby.liczba_maszynistow);
 
-    // 12. Czekamy ustalony czas (-d) albo krotka chwile (0.8 s), zeby procesy i pasazerowie sie zameldowali
+    // 12. Czekamy ustalony czas (-d) albo do zakonczenia pracy generatora (gdy podano M > 0)
     if (cfg.czas_symulacji_s > 0) {
         logger_wyslij(ROLA_MAIN, "Symulacja dziala przez %d s (Ctrl+C konczy wczesniej)...",
                       cfg.czas_symulacji_s);
@@ -417,9 +427,15 @@ int main(int argc, char *argv[]) {
             czekaj_ms(100);
         }
     } else {
-        // Krotki postoj 0.8 s w trybie testowym, zeby wszystkie role i pierwsi pasazerowie zdazyli sie zameldowac
-        for (int i = 0; i < 8; i++) {
-            if (przerwano_sygnalem != 0) {
+        // Bez limitu -d czekamy az Generator wygeneruje i odbierze wszystkich M pasazerow (lub Ctrl+C)
+        while (przerwano_sygnalem == 0) {
+            int status_gen = 0;
+            pid_t wynik_gen = waitpid(zasoby.pid_generator, &status_gen, WNOHANG);
+            if (wynik_gen == zasoby.pid_generator) {
+                zasoby.pid_generator = -1; // generator juz zakonczony i odebrany!
+                break;
+            }
+            if (wynik_gen == -1 && errno != EINTR) {
                 break;
             }
             czekaj_ms(100);
@@ -433,7 +449,7 @@ int main(int argc, char *argv[]) {
         logger_wyslij(ROLA_MAIN, "Koncze prace - zamykam wszystkie procesy i sprzatam zasoby.");
     }
 
-    // 13. Jedno wspolne sprzatanie (koniec_symulacji -> generator -> maszynisci/kasa/zawiadowca -> logger -> FIFO -> IPC)
+    // 13. Jedno wspolne sprzatanie (koniec_symulacji -> generator -> maszynisci -> kasa -> zawiadowca -> logger -> FIFO -> IPC)
     posprzataj_zasoby(&zasoby);
 
     printf("\n[MAIN] Zakonczono prace. Logi zapisano w pliku: %s\n", cfg.plik_logow);

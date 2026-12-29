@@ -14,9 +14,9 @@
 // Program musi sam zdefiniowac unie semun
 // (przekazujemy ja jako 4. argument do semctl przy ustawianiu wartosci semafora)
 union semun {
-    int val;    // pojedyncza wartosc dla komendy SETVAL
-    struct semid_ds *buf;    // bufor dla IPC_STAT / IPC_SET
-    unsigned short *array;  // tablica wartosci dla GETALL / SETALL
+    int val; // pojedyncza wartosc dla komendy SETVAL
+    struct semid_ds *buf; // bufor dla IPC_STAT / IPC_SET
+    unsigned short *array; // tablica wartosci dla GETALL / SETALL
 };
 
 // Generuje unikalny klucz IPC na podstawie katalogu projektu (".") i pojedynczego znaku
@@ -252,7 +252,8 @@ int msg_wyslij(int msgid, const void *komunikat, size_t rozmiar_caly) {
     return 0;
 }
 
-// Odbiera z kolejki wiadomosc o zadanym typie (np. -2 dla VIP/zwykly lub PID dla odpowiedzi)
+// Odbiera z kolejki wiadomosc o zadanym typie (np. -2 dla VIP/zwykly lub PID dla odpowiedzi).
+// Jesli czekanie przerwie sygnal (EINTR, np. Ctrl+C), od razu wraca z kodem 1.
 int msg_odbierz(int msgid, void *komunikat, size_t rozmiar_caly, long typ) {
     if (msgid == -1 || komunikat == NULL || rozmiar_caly <= sizeof(long)) {
         return -1;
@@ -261,12 +262,14 @@ int msg_odbierz(int msgid, void *komunikat, size_t rozmiar_caly, long typ) {
     // msgrcv() rowniez wymaga rozmiaru samej tresci BEZ pierwszego pola 'long mtype'
     size_t rozmiar_tresci = rozmiar_caly - sizeof(long);
 
-    // Flaga 0 oznacza, ze proces grzecznie zasypia bez obciazania CPU, dopoki nie przyjdzie paczka
-    while (msgrcv(msgid, komunikat, rozmiar_tresci, typ, 0) == -1) {
+    // Flaga 0 oznacza, ze proces zasypia bez obciazania CPU, dopoki nie przyjdzie paczka
+    if (msgrcv(msgid, komunikat, rozmiar_tresci, typ, 0) == -1) {
         if (errno == EINTR) {
-            continue; // sygnal przerwal czekanie - wracamy do odbierania
+            return 1; // przerwane sygnalem - proces moze sprawdzic flage konca i zakonczyc prace
         }
-        ostrzezenie_systemowe("ipc: msgrcv");
+        if (errno != EIDRM && errno != EINVAL) {
+            ostrzezenie_systemowe("ipc: msgrcv");
+        }
         return -1;
     }
     return 0;

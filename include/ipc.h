@@ -80,7 +80,7 @@ typedef struct {
 // Paczka przesylana przez kolejke Kasy (kupno/rejestracja biletu oraz odpowiedz z biletem)
 typedef struct {
     long mtype;          // pierwsze pole MUSI byc typu long (> 0): 1=VIP, 2=zwykly, lub PID (odpowiedz)
-    pid_t pid_pasazera;  // PID pasazera (na ten numer Kasa wysle bilet zwrotny)
+    pid_t pid_pasazera;  // PID pasazera (na ten numer Kasa wysle bilet zwrotny; 0 = znak zamkniecia Kasy)
     Kierunek kierunek;   // wybrany kierunek podrozy (A lub B)
     bool czy_vip;        // true = VIP (nie placi i ma priorytet)
     bool ma_rower;       // true = pasazer wchodzi z rowerem
@@ -160,8 +160,8 @@ int msg_dolacz(key_t klucz);
 // Zwraca 0 = OK, -1 = blad
 int msg_wyslij(int msgid, const void *komunikat, size_t rozmiar_caly);
 
-// Odbiera z kolejki wiadomosc pasujaca do 'typ' (np. -2 dla VIP/zwykly lub PID dla odpowiedzi)
-// Zwraca 0 = OK, -1 = blad
+// Odbiera z kolejki wiadomosc pasujaca do 'typ' (przerywa czekanie od razu po sygnale, np. Ctrl+C)
+// Zwraca: 0 = odebrano, 1 = przerwano sygnalem (EINTR), -1 = blad lub kolejka usunieta
 int msg_odbierz(int msgid, void *komunikat, size_t rozmiar_caly, long typ);
 
 // Usuwa kolejke komunikatow z systemu Linux (msgctl + IPC_RMID)

@@ -2,7 +2,7 @@
  * generator.c - dwuwatkowy proces tworzacy pasazerow i sprzatajacy ich bez zombie
  *
  * Architektura z 2 watkami (pthread_create / pthread_join / pthread_mutex):
- *   - Watek 1 (glowny): tworzy kolejne procesy ./bin/pasazer przez fork() + execv().
+ *   - Watek 1 (glowny): tworzy kolejne procesy ./bin/pasazer w losowych odstepach czasu.
  *   - Watek 2 (sprzatajacy): w tle odbiera zakonczone procesy pasazerow przez waitpid(-1),
  *     dzieki czemu nawet przy duzej liczbie pasazerow nigdy nie powstaja procesy zombie.
  */
@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 // Flaga ustawiana przy sygnale SIGINT (Ctrl+C) lub SIGTERM
@@ -114,6 +115,8 @@ static void *watek_odbierania_pasazerow(void *arg) {
 
 int main(void) {
     zainstaluj_sygnaly();
+    // Startujemy losowanie czasem + PID, zeby kazde uruchomienie mialo inne odstepy pasazerow
+    srand((unsigned int)time(NULL) + (unsigned int)getpid());
 
     // 1. Wyliczamy klucze IPC ('M' i 'S') i dolaczamy sie do SHM oraz SEM
     key_t klucz_shm = utworz_klucz_ipc(ID_PAMIEC_DZIELONA);
@@ -162,7 +165,7 @@ int main(void) {
     logger_wyslij(ROLA_MAIN, "Generator uruchomiony (2 watki pthread, limit M=%d pasazerow).",
                   cfg.liczba_pasazerow);
 
-    // 5. Watek 1: tworzymy pasazerow co krotki odstep, dopoki nie osiagniemy limitu M lub konca
+    // 5. Watek 1: tworzymy pasazerow w losowych odstepach czasu, az do limitu M lub konca
     int nr = 0;
     while (otrzymano_stop == 0) {
         // Sprawdzamy, czy main albo Zawiadowca nie oglosil konca/zamkniecia stacji
@@ -196,8 +199,9 @@ int main(void) {
         stan->wygenerowanych_pasazerow++;
         sem_podnies(semid, SEM_SHM);
 
-        // Odstep miedzy kolejnymi pasazerami skalowany flaga -s
-        czekaj_symulacji_ms(150, cfg.skala_czasu);
+        // Losowy odstep (50..200 ms) miedzy kolejnymi pasazerami skalowany flaga -s
+        int losowy_odstep_ms = 50 + (rand() % 151);
+        czekaj_symulacji_ms(losowy_odstep_ms, cfg.skala_czasu);
     }
 
     // 6. Informujemy Watek 2, ze nie bedzie juz nowych pasazerow i czekamy az odbierze wszystkich

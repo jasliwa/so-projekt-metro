@@ -134,9 +134,13 @@ int sem_utworz(key_t klucz);
 // Zwraca semid (>= 0) lub -1 przy bledzie
 int sem_dolacz(key_t klucz);
 
-// Opuszcza wybrany semafor o 1 (zajmuje dostep lub czeka, jesli zajety)
+// Opuszcza wybrany semafor o 1 (zajmuje dostep do pamieci dzielonej, np. SEM_SHM; ponawia po EINTR)
 // Zwraca 0 = OK, -1 = blad
 int sem_opusc(int semid, int nr_semafora);
+
+// Czeka w uspieniu na semafor (np. Zawiadowca na pociag), ale przerywa czekanie po sygnale (Ctrl+C)
+// Zwraca: 0 = semafor zajety, 1 = przerwano sygnalem (EINTR), -1 = blad lub semafor usuniety
+int sem_czekaj(int semid, int nr_semafora);
 
 // Podnosi wybrany semafor o 1 (zwalnia dostep i budzi czekajacy proces)
 // Zwraca 0 = OK, -1 = blad

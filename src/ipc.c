@@ -14,9 +14,9 @@
 // Program musi sam zdefiniowac unie semun
 // (przekazujemy ja jako 4. argument do semctl przy ustawianiu wartosci semafora)
 union semun {
-    int val; // pojedyncza wartosc dla komendy SETVAL
-    struct semid_ds *buf; // bufor dla IPC_STAT / IPC_SET
-    unsigned short *array; // tablica wartosci dla GETALL / SETALL
+    int val;    // pojedyncza wartosc dla komendy SETVAL
+    struct semid_ds *buf;    // bufor dla IPC_STAT / IPC_SET
+    unsigned short *array;  // tablica wartosci dla GETALL / SETALL
 };
 
 // Generuje unikalny klucz IPC na podstawie katalogu projektu (".") i pojedynczego znaku
@@ -183,9 +183,33 @@ static int sem_zmien(int semid, int nr_semafora, short zmiana) {
     return 0;
 }
 
-// Opuszcza semafor o 1 (zajmuje dostep lub czeka, jesli zajety)
+// Opuszcza semafor o 1 (zajmuje dostep do pamieci dzielonej, np. SEM_SHM; ponawia po EINTR)
 int sem_opusc(int semid, int nr_semafora) {
     return sem_zmien(semid, nr_semafora, -1);
+}
+
+// Czeka w uspieniu na semafor (0% CPU), ale po sygnale (Ctrl+C) od razu wraca z kodem 1
+// (uzywane przy dluzszym czekaniu, np. Zawiadowca na wjazd pociagu albo Maszynista na wolny tor)
+int sem_czekaj(int semid, int nr_semafora) {
+    if (semid == -1 || nr_semafora < 0 || nr_semafora >= LICZBA_SEMAFOROW) {
+        return -1;
+    }
+
+    struct sembuf operacja;
+    operacja.sem_num = (unsigned short)nr_semafora;
+    operacja.sem_op = -1; // -1 = czekaj w uspieniu, az ktos podniesie semafor
+    operacja.sem_flg = 0;
+
+    if (semop(semid, &operacja, 1) == -1) {
+        if (errno == EINTR) {
+            return 1; // przerwane sygnalem (np. Ctrl+C) - proces moze zakonczyc prace
+        }
+        if (errno != EIDRM && errno != EINVAL) {
+            ostrzezenie_systemowe("ipc: semop(czekaj)");
+        }
+        return -1;
+    }
+    return 0;
 }
 
 // Podnosi semafor o 1 (zwalnia dostep i budzi czekajacy proces)
@@ -262,7 +286,7 @@ int msg_odbierz(int msgid, void *komunikat, size_t rozmiar_caly, long typ) {
     // msgrcv() rowniez wymaga rozmiaru samej tresci BEZ pierwszego pola 'long mtype'
     size_t rozmiar_tresci = rozmiar_caly - sizeof(long);
 
-    // Flaga 0 oznacza, ze proces zasypia bez obciazania CPU, dopoki nie przyjdzie paczka
+    // Flaga 0 oznacza, ze proces grzecznie zasypia bez obciazania CPU, dopoki nie przyjdzie paczka
     if (msgrcv(msgid, komunikat, rozmiar_tresci, typ, 0) == -1) {
         if (errno == EINTR) {
             return 1; // przerwane sygnalem - proces moze sprawdzic flage konca i zakonczyc prace

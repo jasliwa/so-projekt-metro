@@ -110,7 +110,10 @@ static void posprzataj_zasoby(ZasobyMain *z) {
     }
     odbierz_proces(&z->pid_kasa, "main: waitpid(kasa)");
 
-    // 5. Odbieramy Zawiadowce
+    // 5. Budzimy Zawiadowce spiacego na SEM_ZAWIADOWCA_ZADANIE (zobaczy koniec_symulacji == true) i odbieramy go
+    if (z->pid_zawiadowca > 0 && z->semid != -1) {
+        sem_podnies(z->semid, SEM_ZAWIADOWCA_ZADANIE);
+    }
     odbierz_proces(&z->pid_zawiadowca, "main: waitpid(zawiadowca)");
 
     // 6. Zamykamy nasz koniec FIFO -> read() w logger.c dostaje 0 (EOF) i logger sam konczy prace
